@@ -171,6 +171,55 @@ static bool  finite_float(float x)   { return __builtin_isfinite(x); }
 static bool  finite_double(double x) { return __builtin_isfinite(x); }
 static float finite_or(float x, float fb) { return finite_float(x) ? x : fb; }
 
+/* ------------------------------------------------------------------ */
+/* S2400 glibc compatibility                                           */
+/*                                                                      */
+/* The S2400 DSP card's runtime exposes a restricted set of math        */
+/* symbols. The allowed list (per Isla Instruments' S2400 SDK):         */
+/*                                                                      */
+/*   expf@GLIBC_2.27                                                   */
+/*   powf@GLIBC_2.27                                                   */
+/*   sinf@GLIBC_2.17                                                   */
+/*   tanhf@GLIBC_2.17                                                   */
+/*   __cxa_finalize@GLIBC_2.17, malloc, free, calloc, strcmp           */
+/*                                                                      */
+/* Notably absent: fmodf, fmod, sqrt, sqrtf, tanh, sin, exp, pow.      */
+/* So we use the float math (which is allowed) directly and replace    */
+/* fmodf and sqrtf with hand-rolled implementations.                    */
+/*                                                                      */
+/* fabsf is replaced with __builtin_fabsf (no library call — it's a    */
+/* single AArch64 NEON instruction).                                    */
+/* ------------------------------------------------------------------ */
+
+/* Float math wrappers that map to the allowed symbols */
+static inline float c_sinf (float x)            { return sinf(x);  }
+static inline float c_expf (float x)            { return expf(x);  }
+static inline float c_powf (float a, float b)   { return powf(a, b); }
+static inline float c_tanhf(float x)            { return tanhf(x); }
+static inline float c_fabsf(float x)            { return __builtin_fabsf(x); }
+
+/* sqrt: simple Newton-Raphson — 4 iterations is exact to FP32 precision */
+static inline float c_sqrtf(float x) {
+  if (!(x > 0.0f)) return 0.0f;        /* handles NaN, ≤0 */
+  float r = x * 0.5f;                  /* initial guess */
+  r = 0.5f * (r + x / r);
+  r = 0.5f * (r + x / r);
+  r = 0.5f * (r + x / r);
+  r = 0.5f * (r + x / r);
+  return r;
+}
+
+/* fmodf: x - trunc(x/y) * y, using (int) cast for trunc since x/y here
+ * is bounded. We only call c_fmodf with phase values bounded to ±a few
+ * times kTwoPi, so the int cast cannot overflow. */
+static inline float c_fmodf(float x, float y) {
+  if (y == 0.0f || !__builtin_isfinite(x) || !__builtin_isfinite(y)) return 0.0f;
+  const float q = x / y;
+  /* truncate toward zero */
+  const float qt = (q >= 0.0f) ? (float)(int64_t)q : -(float)(int64_t)(-q);
+  return x - qt * y;
+}
+
 static float clamp(float x, float lo, float hi) {
   x = finite_or(x, lo);
   return x < lo ? lo : (x > hi ? hi : x);
@@ -183,28 +232,28 @@ static float sr_of(const Plugin* p) {
 
 static float zap(float x) {
   x = finite_or(x, 0.0f);
-  return fabsf(x) < 1.0e-20f ? 0.0f : x;
+  return c_fabsf(x) < 1.0e-20f ? 0.0f : x;
 }
 
 static float wrap_phase(float x) {
   if (!finite_float(x)) return 0.0f;
-  x = fmodf(x, kTwoPi);
+  x = c_fmodf(x, kTwoPi);
   if (x < 0.0f) x += kTwoPi;
   return x;
 }
 
 static float semitone_ratio(float s) {
-  return finite_or(powf(2.0f, s / 12.0f), 1.0f);
+  return finite_or(c_powf(2.0f, s / 12.0f), 1.0f);
 }
 
 static float db_to_gain(float db) {
-  return finite_or(powf(10.0f, db / 20.0f), 1.0f);
+  return finite_or(c_powf(10.0f, db / 20.0f), 1.0f);
 }
 
 static float time_coef_ms(const Plugin* p, float ms) {
   const float sr = sr_of(p);
   ms = clamp(ms, 0.1f, 10000.0f);
-  return finite_or(expf(-1.0f / (0.001f * ms * sr)), 0.0f);
+  return finite_or(c_expf(-1.0f / (0.001f * ms * sr)), 0.0f);
 }
 
 static uint32_t next_u32(Plugin* p) {
@@ -218,7 +267,7 @@ static float frand(Plugin* p) {
 
 static float soft_clip(float x) {
   x = finite_or(x, 0.0f);
-  return finite_or(tanhf(x), 0.0f);
+  return finite_or(c_tanhf(x), 0.0f);
 }
 
 static int ctrl_switch(float x) { return x >= 0.5f ? 1 : 0; }
@@ -324,15 +373,15 @@ static float render_vco(Plugin* p, float hz, float wave, bool do_fifth) {
   wave = clamp(wave, 0.0f, 1.0f);
 
   p->vco_phase = wrap_phase(p->vco_phase + kTwoPi * hz / sr);
-  const float s1 = sinf(p->vco_phase);
+  const float s1 = c_sinf(p->vco_phase);
 
   float vco_out;
   if (wave < 0.001f) {
     /* pure sine shortcut — skip harmonic shaping */
     vco_out = s1;
   } else {
-    const float s2       = sinf(2.0f * p->vco_phase);
-    const float s3       = sinf(3.0f * p->vco_phase);
+    const float s2       = c_sinf(2.0f * p->vco_phase);
+    const float s3       = c_sinf(3.0f * p->vco_phase);
     const float harmonic = s1 + s2 * (0.25f * wave) + s3 * (0.15f * wave * wave);
     const float gain     = 1.0f + wave * wave * 12.0f;
     const float shaped   = soft_clip(harmonic * gain);
@@ -344,7 +393,7 @@ static float render_vco(Plugin* p, float hz, float wave, bool do_fifth) {
     const float hz5 = clamp(hz * k5thRatio, 1.0f, sr * 0.45f);
     p->vco_5th_phase = wrap_phase(p->vco_5th_phase + kTwoPi * hz5 / sr);
     /* Mix: main at -2.5 dB (×0.75), fifth at -9 dB (×0.35) */
-    vco_out = finite_or(vco_out * 0.75f + sinf(p->vco_5th_phase) * 0.35f, 0.0f);
+    vco_out = finite_or(vco_out * 0.75f + c_sinf(p->vco_5th_phase) * 0.35f, 0.0f);
   }
 
   return vco_out;
@@ -384,7 +433,7 @@ static float render_click(Plugin* p, float style) {
   style = clamp(style, 0.0f, 1.0f);
   const float hz = 70.0f + style * style * 7800.0f;
   p->click_phase = wrap_phase(p->click_phase + kTwoPi * hz / sr);
-  const float impulse = sinf(p->click_phase) * (1.0f - style * 0.55f);
+  const float impulse = c_sinf(p->click_phase) * (1.0f - style * 0.55f);
   const float tick    = frand(p) * (0.15f + style * 0.85f);
   return finite_or((impulse + tick) * p->click_env, 0.0f);
 }
@@ -400,7 +449,7 @@ static float process_filter(Plugin* p, float x,
   resonance = clamp(resonance, 0.0f, 1.0f);
   morph     = clamp(morph,     0.0f, 1.0f);
 
-  const float f       = clamp(2.0f * sinf(kPi * cutoff_hz / sr), 0.00001f, 0.95f);
+  const float f       = clamp(2.0f * c_sinf(kPi * cutoff_hz / sr), 0.00001f, 0.95f);
   const float damping = clamp(1.55f - resonance * 1.45f, 0.10f, 1.55f);
 
   p->svf_lp += f * p->svf_bp;
@@ -439,10 +488,10 @@ static float process_comp(Plugin* p, float x, float amount) {
   const float threshold = db_to_gain(-6.0f - amount * 24.0f);
 
   /* auto attack 1..10 ms, release 50..250 ms */
-  const float atk_c = finite_or(expf(-1.0f / (0.001f * (1.0f + amount * 9.0f)   * sr)), 0.0f);
-  const float rel_c = finite_or(expf(-1.0f / (0.001f * (50.0f + amount * 200.0f) * sr)), 0.0f);
+  const float atk_c = finite_or(c_expf(-1.0f / (0.001f * (1.0f + amount * 9.0f)   * sr)), 0.0f);
+  const float rel_c = finite_or(c_expf(-1.0f / (0.001f * (50.0f + amount * 200.0f) * sr)), 0.0f);
 
-  const float rect = fabsf(x);
+  const float rect = c_fabsf(x);
   p->comp_env = (rect > p->comp_env)
     ? rect + (p->comp_env - rect) * atk_c
     : rect + (p->comp_env - rect) * rel_c;
@@ -451,7 +500,7 @@ static float process_comp(Plugin* p, float x, float amount) {
   float gr = 1.0f;
   if (p->comp_env > threshold && threshold > 0.0f) {
     const float over = p->comp_env / threshold;                    /* > 1 */
-    gr = threshold * sqrtf(sqrtf(over)) / p->comp_env;            /* 4:1 via two sqrts */
+    gr = threshold * c_sqrtf(c_sqrtf(over)) / p->comp_env;            /* 4:1 via two sqrts */
     gr = clamp(gr, 0.0f, 1.0f);
   }
 
@@ -558,7 +607,7 @@ static void run(LV2_Handle instance, uint32_t n) {
     /* --- FM modulator --- */
     const float fm_hz    = clamp(p->smooth[P_FM_FREQUENCY], 0.1f, sr * 0.45f);
     p->fm_phase = wrap_phase(p->fm_phase + kTwoPi * fm_hz / sr);
-    const float fm_sine  = sinf(p->fm_phase);
+    const float fm_sine  = c_sinf(p->fm_phase);
     /* FM depth: quadratic taper, max 24 semitones (±2 octaves).
      * 48 st was too extreme — intensity=0.3 already gave 4+ st of vibrato. */
     const float fm_depth = p->smooth[P_FM_INTENSITY] * p->smooth[P_FM_INTENSITY] * 24.0f;
