@@ -118,15 +118,8 @@ static const ParamDef kParamDefs[kParamCount] = {
   {0.0f, 0.0f, 1.0f}         // CLIP
 };
 
-struct Plugin {
-  float sr;
-  float* out_l;
-  float* out_r;
-  const float* controls[kParamCount];
-  const LV2_Atom_Sequence* midi_in;
-
-  float smooth[kParamCount];
-
+struct Hit {
+  float noise_sample, click_sample;
   float vco_phase;
   float vco_5th_phase;
   float fm_phase;
@@ -145,8 +138,30 @@ struct Plugin {
   float pink_b1;
   float pink_b2;
   float last_white;
-  float comp_env;
   uint32_t rng;
+};
+
+struct Plugin : Hit {
+  float sr;
+  float* out_l;
+  float* out_r;
+  const float* controls[kParamCount];
+  const LV2_Atom_Sequence* midi_in;
+
+  float smooth[kParamCount];
+
+  Hit tail;
+  float comp_env;
+  const float *fade_ms, *os;
+  uint32_t fade_left, fade_length, midi_type;
+  float fir[33], history[33];
+  int index;
+  bool doubled;
+  struct Decay {
+    float pitch_coef,filter_coef,vco_coef,noise_coef,vca_coef,click_coef;
+    float comp_attack_coef,comp_release_coef;
+  } coefs;
+  unsigned tick;
 };
 
 static constexpr float kPi = 3.14159265358979323846f;
@@ -212,12 +227,12 @@ static float time_coef_ms(const Plugin* p, float ms) {
   return finite_or(expf(-1.0f / (0.001f * ms * sr)), 0.0f);
 }
 
-static uint32_t next_u32(Plugin* p) {
+static uint32_t next_u32(Hit* p) {
   p->rng = p->rng * 1664525u + 1013904223u;
   return p->rng;
 }
 
-static float frand(Plugin* p) {
+static float frand(Hit* p) {
   return ((next_u32(p) >> 8) & 0xFFFFu) / 32768.0f - 1.0f;
 }
 
@@ -242,6 +257,15 @@ static void route_source(float source, float route, float* filter_bus, float* di
 static void init_plugin(Plugin* p, float sr) {
   memset(p, 0, sizeof(Plugin));
   p->sr = sr;
+  // Half-band lowpass with Blackman window. 16 high-rate frames of delay.
+  float norm=0;
+  for (int i=0;i<33;++i) {
+    const int m=i-16;
+    const float h=m==0 ? .5f : (m%2==0 ? 0.f : sinf(.5f*kPi*m)/(kPi*m));
+    p->fir[i]=h*(.42f-.5f*cosf(kTwoPi*i/32)+.08f*cosf(2*kTwoPi*i/32));
+    norm+=p->fir[i];
+  }
+  for(auto& h:p->fir) h/=norm;
   p->rng = 0x44564c32u;
   p->velocity_gain = 1.0f;
   for (uint32_t i = 0; i < kParamCount; ++i) {
@@ -252,6 +276,16 @@ static void init_plugin(Plugin* p, float sr) {
 
 static void reset_dsp_state(Plugin* p) {
   if (!p) return;
+  p->tail=Hit{};
+  p->fade_left=p->fade_length=0;
+  p->index=0;
+  p->doubled=false;
+  p->tick=0;
+  memset(p->history,0,sizeof p->history);
+  for(unsigned j=0;j<kParamCount;++j) {
+    const auto& d=kParamDefs[j];
+    p->smooth[j]=quantize_2(clamp(p->controls[j]?finite_or(*p->controls[j],d.def):d.def,d.min,d.max));
+  }
   p->vco_phase = 0.0f;
   p->vco_5th_phase = 0.0f;
   p->fm_phase = 0.0f;
@@ -276,6 +310,12 @@ static void reset_dsp_state(Plugin* p) {
 static void trigger(Plugin* p, int note, float velocity) {
   if (!p) return;
   static_cast<void>(note);
+  // One outgoing hit only. For overlapping transitions keep the louder
+  // side of the current fade, including its filter and oscillator states.
+  const float ms=clamp(p->fade_ms ? *p->fade_ms : .5f,0.f,1.5f);
+  if (p->fade_left*2<=p->fade_length) p->tail=static_cast<const Hit&>(*p);
+  p->fade_length=p->fade_left=p->tail.vca_env>1.e-6f ?
+      (uint32_t)roundf(ms*.001f*p->sr*(p->doubled?2:1)) : 0u;
   velocity = clamp(velocity, 0.0f, 1.0f);
   const float vel_amt = clamp(p->smooth[P_VEL_AMOUNT], 0.0f, 1.0f);
   p->velocity_gain = clamp((1.0f - vel_amt) + velocity * vel_amt, 0.0f, 1.0f);
@@ -293,22 +333,7 @@ static void trigger(Plugin* p, int note, float velocity) {
   p->svf_bp = 0.0f;
 }
 
-static void handle_midi(Plugin* p) {
-  if (!p || !p->midi_in) return;
-  if (p->midi_in->atom.size < 8u) return;
-
-  LV2_ATOM_SEQUENCE_FOREACH(p->midi_in, ev) {
-    const uint8_t* msg = reinterpret_cast<const uint8_t*>(ev + 1);
-    if (ev->body.size < 3u) continue;
-    const uint8_t status = msg[0] & 0xF0u;
-    if (status == 0x90u && msg[2] > 0u) {
-      trigger(p, static_cast<int>(msg[1]), clamp(static_cast<float>(msg[2]) / 127.0f, 0.0f, 1.0f));
-    }
-  }
-}
-
-static float render_vco(Plugin* p, float hz, float wave) {
-  const float sr = sample_rate(p);
+static float render_vco(Hit* p, float hz, float wave,float sr) {
   hz = clamp(hz, 1.0f, sr * 0.45f);
   wave = clamp(wave, 0.0f, 1.0f);
 
@@ -323,7 +348,7 @@ static float render_vco(Plugin* p, float hz, float wave) {
   return finite_or(s1 * (1.0f - blend) + shaped * blend, 0.0f);
 }
 
-static float render_noise(Plugin* p, int color) {
+static float render_noise(Hit* p, int color) {
   const float white = frand(p);
   p->pink_b0 = zap(clamp(0.99765f * p->pink_b0 + white * 0.0990460f, -16.0f, 16.0f));
   p->pink_b1 = zap(clamp(0.96300f * p->pink_b1 + white * 0.2965164f, -16.0f, 16.0f));
@@ -334,25 +359,22 @@ static float render_noise(Plugin* p, int color) {
   return color ? blue : pink;
 }
 
-static float render_click(Plugin* p, float style) {
-  const float sr = sample_rate(p);
-  style = clamp(style, 0.0f, 1.0f);
-  const float hz = 70.0f + style * style * 7800.0f;
-  p->click_phase = wrap_phase(p->click_phase + kTwoPi * hz / sr);
-  const float impulse = sinf(p->click_phase) * (1.0f - style * 0.55f);
-  const float tick = frand(p) * (0.15f + style * 0.85f);
-  return finite_or((impulse + tick) * p->click_env, 0.0f);
+static float render_click(Hit* p,float style,float sr) {
+  // Continuous morph from a low beater to a wooden tap and a noisy tip.
+  const float a=clamp(2*style,0,1), b=clamp(2*style-1,0,1);
+  const float hz=fminf(.42f*sr,120.f+1580.f*a*a+4700.f*b);
+  p->click_phase=wrap_phase(p->click_phase+kTwoPi*hz/sr);
+  const float ring=sinf(p->click_phase);
+  const float wood=sinf(2*p->click_phase)*.27f*a*(1-b);
+  const float tick=frand(p)*(.045f+.14f*a+.72f*b);
+  return ((ring+wood)*(1-.83f*b)+tick)*p->click_env;
 }
 
-static float process_filter(Plugin* p, float x, float cutoff_hz, float resonance, float morph) {
-  const float sr = sample_rate(p);
-  x = finite_or(x, 0.0f);
-  cutoff_hz = clamp(cutoff_hz, 10.0f, sr * 0.45f);
-  resonance = clamp(resonance, 0.0f, 1.0f);
-  morph = clamp(morph, 0.0f, 1.0f);
-
-  const float f = clamp(2.0f * sinf(kPi * cutoff_hz / sr), 0.00001f, 0.95f);
-  const float damping = clamp(1.55f - resonance * 1.45f, 0.10f, 1.55f);
+static float process_filter(Hit* p,float x,float cutoff_hz,float resonance,float morph,float sr) {
+  x=finite_or(x,0);
+  cutoff_hz=clamp(cutoff_hz,10,sr*.45f);
+  const float f=clamp(2*sinf(kPi*cutoff_hz/sr),.00001f,.95f);
+  const float damping=clamp(1.55f-resonance*1.45f,.1f,1.55f);
 
   p->svf_lp += f * p->svf_bp;
   float hp = x - p->svf_lp - damping * p->svf_bp;
@@ -404,11 +426,18 @@ static float process_clipper(float x, float amount) {
   return finite_or(y, 0.0f);
 }
 
-static LV2_Handle instantiate(const LV2_Descriptor*, double rate, const char*, const LV2_Feature* const*) {
+static LV2_Handle instantiate(const LV2_Descriptor*, double rate, const char*, const LV2_Feature* const* features) {
   Plugin* p = static_cast<Plugin*>(malloc(sizeof(Plugin)));
   if (!p) return nullptr;
   const float sr = (finite_double(rate) && rate >= 1000.0 && rate <= 384000.0) ? static_cast<float>(rate) : kRefSampleRate;
   init_plugin(p, sr);
+  struct Map {void* handle;uint32_t (*map)(void*,const char*);};
+  for(auto f=features;f && *f;++f) {
+    if ((*f)->data && !strcmp((*f)->URI,"http://lv2plug.in/ns/ext/urid#map")) {
+      auto map=static_cast<const Map*>((*f)->data);
+      if (map->map) p->midi_type=map->map(map->handle,"http://lv2plug.in/ns/ext/midi#MidiEvent");
+    }
+  }
   return p;
 }
 
@@ -417,6 +446,8 @@ static void connect_port(LV2_Handle instance, uint32_t port, void* data) {
   if (!p) return;
 
   switch (port) {
+    case 33: p->fade_ms=static_cast<const float*>(data);break;
+    case 34: p->os=static_cast<const float*>(data);break;
     case OUT_L: p->out_l = static_cast<float*>(data); break;
     case OUT_R: p->out_r = static_cast<float*>(data); break;
     case VCO_WAVE: p->controls[P_VCO_WAVE] = static_cast<const float*>(data); break;
@@ -461,65 +492,122 @@ static void run(LV2_Handle instance, uint32_t n) {
   Plugin* p = static_cast<Plugin*>(instance);
   if (!p || !p->out_l || !p->out_r) return;
 
-  handle_midi(p);
+  const auto* seq=p->midi_in;
+  size_t bytes=seq && seq->atom.size>=8 ? seq->atom.size-8 : 0;
+  auto next=bytes ? reinterpret_cast<const uint8_t*>(seq)+sizeof(LV2_Atom)+8 : nullptr;
+  const bool os=p->os && control_switch(*p->os);
+  if (os!=p->doubled) {
+    p->doubled=os;
+    p->fade_left=0;
+    memset(p->history,0,sizeof p->history);
+  }
 
   const float sr = sample_rate(p);
   const float smooth_coeff = 1.0f - time_coef_ms(p, 8.0f);
-  const float pitch_coef = time_coef_ms(p, p->smooth[P_VCO_PENV]);
-  const float filter_coef = time_coef_ms(p, p->smooth[P_VCF_ENV_TIME]);
-  const float vco_coef = time_coef_ms(p, p->smooth[P_VCO_DECAY]);
-  const float noise_coef = time_coef_ms(p, p->smooth[P_NOISE_DECAY]);
-  const float vca_coef = time_coef_ms(p, p->smooth[P_VCA_DECAY]);
-  const float click_time = 1.5f + p->smooth[P_CLICK_STYLE] * p->smooth[P_CLICK_STYLE] * 12.0f;
-  const float click_coef = time_coef_ms(p, click_time);
-  const float comp_amount_for_coeff = clamp(p->smooth[P_COMP], 0.0f, 1.0f);
-  const float comp_attack_coef = time_coef_ms(p, 10.0f - comp_amount_for_coeff * 9.0f);
-  const float comp_release_coef = time_coef_ms(p, 250.0f - comp_amount_for_coeff * 200.0f);
-
+  const int factor=os ? 2 : 1;
+  const float internal=sr*factor;
+  float targets[kParamCount];
+  for (unsigned j=0;j<kParamCount;++j) {
+    const auto& d=kParamDefs[j];
+    targets[j]=quantize_2(clamp(p->controls[j]?finite_or(*p->controls[j],d.def):d.def,d.min,d.max));
+  }
   for (uint32_t i = 0; i < n; ++i) {
     for (uint32_t pidx = 0; pidx < kParamCount; ++pidx) {
       const ParamDef* def = &kParamDefs[pidx];
-      const float target = quantize_2(clamp(p->controls[pidx] ? *p->controls[pidx] : def->def, def->min, def->max));
-      p->smooth[pidx] += (target - p->smooth[pidx]) * smooth_coeff;
-      p->smooth[pidx] = zap(clamp(p->smooth[pidx], def->min, def->max));
+      const float target=targets[pidx];
+      p->smooth[pidx]+=(target-p->smooth[pidx])*smooth_coeff;
+      if (fabsf(target-p->smooth[pidx])<.00001f) p->smooth[pidx]=target;
+      p->smooth[pidx]=zap(clamp(p->smooth[pidx],def->min,def->max));
     }
-
-    const float fm_hz = clamp(p->smooth[P_FM_FREQUENCY], 0.1f, sr * 0.45f);
-    p->fm_phase = wrap_phase(p->fm_phase + kTwoPi * fm_hz / sr);
-    const float fm_sine = sinf(p->fm_phase);
-    const float fm_depth = p->smooth[P_FM_INTENSITY] * p->smooth[P_FM_INTENSITY] * 24.0f;
-    const float range_mul = control_switch(p->smooth[P_VCO_RANGE]) ? 8.0f : 1.0f;
-    const float octave_semis = clamp(static_cast<float>(nearest_int(p->smooth[P_VCO_OCT])), -3.0f, 3.0f) * 12.0f;
-    const float pitch_semis = octave_semis + p->smooth[P_VCO_PBEND] * p->pitch_env + fm_sine * fm_depth;
-    float vco_hz = p->smooth[P_VCO_PITCH] * range_mul * semitone_ratio(pitch_semis);
-    vco_hz = clamp(vco_hz, 1.0f, sr * 0.45f);
-
-    const float filter_semis = p->smooth[P_VCF_BEND] * p->filter_env;
-    float cutoff = p->smooth[P_VCF_CUTOFF] * semitone_ratio(filter_semis);
-    cutoff = clamp(cutoff, 10.0f, sr * 0.45f);
-
-    float vco = render_vco(p, vco_hz, p->smooth[P_VCO_WAVE]);
-    if (control_switch(p->smooth[P_VCO_5TH])) {
-      p->vco_5th_phase = wrap_phase(p->vco_5th_phase + kTwoPi * (vco_hz * 1.5f) / sr);
-      vco += sinf(p->vco_5th_phase) * 0.355f;
+    while(bytes>=sizeof(LV2_Atom_Event)) {
+      const auto* ev=reinterpret_cast<const LV2_Atom_Event*>(next);
+      if(ev->time.frames>i) break;
+      const size_t padded=(size_t(ev->body.size)+7)&~size_t(7);
+      if(padded>bytes-sizeof(*ev)) {bytes=0;break;}
+      const uint8_t* msg=next+sizeof(*ev);
+      if(ev->body.size>=3 && (!p->midi_type || ev->body.type==p->midi_type) &&
+         (msg[0]&240)==144 && msg[2]>0 && msg[2]<128)
+        trigger(p,msg[1],msg[2]/127.f);
+      next+=sizeof(*ev)+padded;
+      bytes-=sizeof(*ev)+padded;
     }
-    vco *= p->vco_env;
-    const int noise_color = control_switch(p->smooth[P_NOISE_COLOR]);
-    const float noise = render_noise(p, noise_color) * p->noise_env * p->smooth[P_NOISE_LEVEL] * (0.8f + 0.2f * p->velocity_gain);
-    const float click = render_click(p, p->smooth[P_CLICK_STYLE]) * p->smooth[P_CLICK_LEVEL] * (0.75f + 0.25f * p->velocity_gain);
+    const float* ctl=p->smooth;
+    const float style=ctl[P_CLICK_STYLE];
+    // Keep the control-rate clock independent of host block boundaries.
+    auto& [pitch_coef,filter_coef,vco_coef,noise_coef,vca_coef,click_coef,comp_attack_coef,comp_release_coef]=p->coefs;
+    if ((p->tick++ & 15u)==0) {
+      pitch_coef=time_coef_ms(p,ctl[P_VCO_PENV]);
+      filter_coef=time_coef_ms(p,ctl[P_VCF_ENV_TIME]);
+      vco_coef=time_coef_ms(p,ctl[P_VCO_DECAY]);
+      noise_coef=time_coef_ms(p,ctl[P_NOISE_DECAY]);
+      vca_coef=time_coef_ms(p,ctl[P_VCA_DECAY]);
+      click_coef=time_coef_ms(p,1.5f+style*style*12.f);
+      comp_attack_coef=time_coef_ms(p,10-ctl[P_COMP]*9);
+      comp_release_coef=time_coef_ms(p,250-ctl[P_COMP]*200);
+    }
+    auto render=[&](Hit* h,int substep) {
+      const float fm_hz = clamp(ctl[P_FM_FREQUENCY], 0.1f, sr * 0.45f);
+      h->fm_phase = wrap_phase(h->fm_phase + kTwoPi * fm_hz / internal);
+      const float fm_sine = sinf(h->fm_phase);
+      const float fm_depth = ctl[P_FM_INTENSITY] * ctl[P_FM_INTENSITY] * 24.0f;
+      const float range_mul = control_switch(ctl[P_VCO_RANGE]) ? 8.0f : 1.0f;
+      const float octave_semis = clamp(static_cast<float>(nearest_int(ctl[P_VCO_OCT])), -3.0f, 3.0f) * 12.0f;
+      const float pitch_semis = octave_semis + ctl[P_VCO_PBEND] * h->pitch_env + fm_sine * fm_depth;
+      float vco_hz = ctl[P_VCO_PITCH] * range_mul * semitone_ratio(pitch_semis);
+      vco_hz = clamp(vco_hz, 1.0f, sr * 0.45f);
 
-    float filter_bus = 0.0f;
-    float direct_bus = 0.0f;
-    route_source(vco, p->smooth[P_MIX_VCO], &filter_bus, &direct_bus);
-    route_source(click, p->smooth[P_MIX_CLICK], &filter_bus, &direct_bus);
-    route_source(noise, p->smooth[P_MIX_NOISE], &filter_bus, &direct_bus);
+      const float filter_semis = ctl[P_VCF_BEND] * h->filter_env;
+      float cutoff = ctl[P_VCF_CUTOFF] * semitone_ratio(filter_semis);
+      cutoff = clamp(cutoff, 10.0f, sr * 0.45f);
 
-    const float filtered = process_filter(p, filter_bus, cutoff, p->smooth[P_VCF_RESONANCE], p->smooth[P_VCF_TYPE]);
-    float y = (filtered + direct_bus) * p->vca_env * p->velocity_gain;
+      float vco = render_vco(h, vco_hz, ctl[P_VCO_WAVE],internal);
+      if (control_switch(ctl[P_VCO_5TH])) {
+        h->vco_5th_phase = wrap_phase(h->vco_5th_phase + kTwoPi * (vco_hz * 1.5f) / internal);
+        // Fade the fifth over the final tenth of the host Nyquist band.
+        const float t=clamp((.5f-1.5f*vco_hz/sr)/.05f,0,1);
+        vco+=sinf(h->vco_5th_phase)*.355f*t*t*(3-2*t);
+      }
+      vco *= h->vco_env;
+      const int noise_color = control_switch(ctl[P_NOISE_COLOR]);
+      if (!substep) {
+        h->noise_sample=render_noise(h,noise_color);
+        h->click_sample=render_click(h,style,sr);
+      }
+      const float noise = h->noise_sample * h->noise_env * ctl[P_NOISE_LEVEL] * (0.8f + 0.2f * h->velocity_gain);
+      const float click = h->click_sample * ctl[P_CLICK_LEVEL] * (0.75f + 0.25f * h->velocity_gain);
 
-    const float drive = clamp(p->smooth[P_DRIVE], 0.0f, 1.0f);
-    if (drive > 0.0001f) {
-      y = soft_clip(y * (1.0f + drive * 8.0f)) / (1.0f + drive * 0.75f);
+      float filter_bus = 0.0f;
+      float direct_bus = 0.0f;
+      route_source(vco, ctl[P_MIX_VCO], &filter_bus, &direct_bus);
+      route_source(click, ctl[P_MIX_CLICK], &filter_bus, &direct_bus);
+      route_source(noise, ctl[P_MIX_NOISE], &filter_bus, &direct_bus);
+
+      const float filtered = process_filter(h, filter_bus, cutoff, ctl[P_VCF_RESONANCE], ctl[P_VCF_TYPE],internal);
+      float y = (filtered + direct_bus) * h->vca_env * h->velocity_gain;
+
+      const float drive = clamp(ctl[P_DRIVE], 0.0f, 1.0f);
+      if (drive > 0.0001f) {
+        y = soft_clip(y * (1.0f + drive * 8.0f)) / (1.0f + drive * 0.75f);
+      }
+      return y;
+    };
+    float y=0;
+    for (int step=0;step<factor;step++) {
+      y=render(p,step);
+      if (p->fade_left) {
+        const float u=1.f-(float)p->fade_left/p->fade_length;
+        const float old=render(&p->tail,step);
+        y=old+u*u*(3-2*u)*(y-old);
+        --p->fade_left;
+      }
+      if(os) {
+        p->history[p->index]=y;
+        p->index=(p->index+1)%33;
+      }
+    }
+    if(os) {
+      y=0;
+      for(int j=0;j<33;j++) y+=p->history[(p->index+j)%33]*p->fir[j];
     }
     y = process_compressor(p, y, p->smooth[P_COMP], comp_attack_coef, comp_release_coef);
     y *= db_to_gain(p->smooth[P_GAIN]);
@@ -529,12 +617,16 @@ static void run(LV2_Handle instance, uint32_t n) {
     p->out_l[i] = y;
     p->out_r[i] = y;
 
-    p->pitch_env = zap(p->pitch_env * pitch_coef);
-    p->filter_env = zap(p->filter_env * filter_coef);
-    p->vco_env = zap(p->vco_env * vco_coef);
-    p->noise_env = zap(p->noise_env * noise_coef);
-    p->vca_env = zap(p->vca_env * vca_coef);
-    p->click_env = zap(p->click_env * click_coef);
+    auto decay=[&](Hit* h) {
+      h->pitch_env = zap(h->pitch_env * pitch_coef);
+      h->filter_env = zap(h->filter_env * filter_coef);
+      h->vco_env = zap(h->vco_env * vco_coef);
+      h->noise_env = zap(h->noise_env * noise_coef);
+      h->vca_env = zap(h->vca_env * vca_coef);
+      h->click_env = zap(h->click_env * click_coef);
+    };
+    decay(p);
+    if(p->fade_left) decay(&p->tail);
   }
 }
 

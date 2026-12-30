@@ -19,7 +19,7 @@
     mod:brand "TTLab" ;
     mod:label "drumTTing" ;
     lv2:minorVersion 0 ;
-    lv2:microVersion 1 ;
+    lv2:microVersion 2 ;
 
     lv2:port
     [ a atom:AtomPort, lv2:InputPort ; lv2:index 0 ; lv2:symbol "midi_in" ; lv2:name "MIDI In" ; lv2:designation lv2:control ; atom:bufferType atom:Sequence ; atom:supports midi:MidiEvent ] ,
@@ -65,4 +65,6 @@
     [ a lv2:InputPort, lv2:ControlPort ; lv2:index 29 ; lv2:symbol "gain" ; lv2:name "GAIN" ; lv2:shortName "Gain" ; units:unit units:db ; lv2:default -3.00 ; lv2:minimum -24.00 ; lv2:maximum 12.00 ] ,
     [ a lv2:InputPort, lv2:ControlPort ; lv2:index 30 ; lv2:symbol "vel_amount" ; lv2:name "VEL_AMOUNT" ; lv2:shortName "Vel" ; lv2:default 0.70 ; lv2:minimum 0.00 ; lv2:maximum 1.00 ] ,
     [ a lv2:InputPort, lv2:ControlPort ; lv2:index 31 ; lv2:symbol "comp" ; lv2:name "COMPRESSOR" ; lv2:shortName "Comp" ; lv2:default 0.00 ; lv2:minimum 0.00 ; lv2:maximum 1.00 ] ,
-    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 32 ; lv2:symbol "clip" ; lv2:name "CLIP" ; lv2:shortName "Clip" ; lv2:default 0.00 ; lv2:minimum 0.00 ; lv2:maximum 1.00 ] .
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 32 ; lv2:symbol "clip" ; lv2:name "CLIP" ; lv2:shortName "Clip" ; lv2:default 0.00 ; lv2:minimum 0.00 ; lv2:maximum 1.00 ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 33 ; lv2:symbol "retrigger_fade" ; lv2:name "Retrigger Fade" ; lv2:shortName "XFade" ; units:unit units:ms ; lv2:default 0.50 ; lv2:minimum 0.00 ; lv2:maximum 1.50 ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 34 ; lv2:symbol "oversample_2x" ; lv2:name "Oversample 2x" ; lv2:shortName "OS2x" ; lv2:portProperty lv2:integer, lv2:toggled ; lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 1 ] .
