@@ -1,19 +1,19 @@
-# drumTTing · R1 para S2400
+# drumTTing · R1 for S2400
 
-Síntesis de percusión con transición entre disparos (XFade) y sobremuestreo opcional (OS2x). Conserva los 30 mandos anteriores.
+Percussion synthesis with retrigger crossfades (XFade) and optional oversampling (OS2x). All 30 earlier controls remain in place.
 
-[Compilación e instalación](../README.md) · [Mediciones R1](drumTTing-resultados.txt)
+[Build and installation](../README.md) · [Measurements R1](drumTTing-resultados.txt)
 
-## Prueba de escucha
+## Listening test
 
-1. Carga los valores de Punchy Kick, Metallic Perc o Cowbell de las tablas de abajo. Usa dos golpes seguidos y cambia XFade en la página 8. A 0 ms el ataque es duro. A 0,50 ms la cola anterior conserva su filtro y se funde con el nuevo ataque. Prueba 0 ms con los dos hi-hats. XFade admite hasta 1,50 ms, el tiempo de caída más corto del clic. Es una elección de diseño.
-2. Compara OS2x apagado y encendido sobre Metallic Perc. Cambia entre golpes, ya que el cambio reinicia el filtro de sobremuestreo. OS2x duplica la frecuencia de cálculo del oscilador, FM, quinta, filtro y Drive. El ruido y el clic se generan a frecuencia normal. La reducción a la frecuencia original utiliza un filtro de 33 coeficientes antes de Comp y Clip. El filtro introduce unos 8 muestras de retardo. OS2x viene desactivado.
-3. Prueba MixOsc, MixClk y MixN por separado. Un valor negativo lleva la fuente al filtro, cero la silencia y uno positivo la envía directamente al amplificador. Para comparar Click, pon MixClk y ClkLvl a 1 y las otras mezclas a cero. Prueba Click en 0, 0,5 y 1 para escuchar el golpe grave, el toque de madera y la punta ruidosa.
-4. Dispara notas de distinta altura con igual velocidad. La afinación la determinan Pitch, Range, Oct y las modulaciones. FMrst sigue controlando el reinicio de la fase de FM.
+1. Try Punchy Kick, Metallic Perc or Cowbell from the tables below. Play two quick hits and vary XFade on page 8. At 0 ms the attack is hard. At 0.50 ms the old tail retains its filter as it fades into the new attack. Try 0 ms on both hats. The 1.50 ms maximum matches the shortest click decay by design.
+2. Toggle OS2x on Metallic Perc between hits, as switching resets the oversampling filter. OS2x doubles the processing rate for the oscillator, FM, fifth, filter and Drive. Noise and click stay at the original rate. A 33-tap downsampling filter before Comp and Clip adds about eight samples of delay. OS2x defaults to off.
+3. Isolate MixOsc, MixClk and MixN. Negative values route the source through the filter, zero mutes it and positive values feed the amp directly. Set MixClk and ClkLvl to 1 and the other mixes to zero. Compare Click at 0, 0.5 and 1 for a low thump, wood tap and noisy attack.
+4. Trigger different MIDI pitches at equal velocity. Pitch, Range, Oct and modulation determine tuning. FMrst controls FM phase reset.
 
 ## Panel
 
-| Página | A | B | C | D |
+| Page | A | B | C | D |
 |---|---|---|---|---|
 | 1 | Wave | Oct | Pitch | Range |
 | 2 | PBend | PEnv | OscDec | Fifth |
@@ -24,11 +24,11 @@ Síntesis de percusión con transición entre disparos (XFade) y sobremuestreo o
 | 7 | VcaDec | Drive | Gain | Vel |
 | 8 | Comp | Clip | XFade | OS2x |
 
-## Recetas de partida
+## Starting patches
 
-Los primeros 30 mandos mantienen sus posiciones y los valores originales. Para las opciones binarias, 0 corresponde a Low, Off o Pink y 1 a High, On o Blue. Los dos mandos nuevos parten de XFade a 0,50 ms y OS2x a 0.
+The first 30 controls keep their positions and values. For binary options, 0 means Low, Off or Pink and 1 means High, On or Blue. XFade defaults to 0.50 ms and OS2x to 0.
 
-| Mando | Kick | Punchy Kick | Dusty Kick |
+| Control | Kick | Punchy Kick | Dusty Kick |
 |---|---|---|---|
 | Wave | 0.25 | 0.2 | 0.2 |
 | Oct | 0 | 0 | 0 |
@@ -61,7 +61,7 @@ Los primeros 30 mandos mantienen sus posiciones y los valores originales. Para l
 | Comp | 0 | 0.3 | 0 |
 | Clip | 0 | 0.1 | 0.08 |
 
-| Mando | Snare | Rimshot | Closed Hat |
+| Control | Snare | Rimshot | Closed Hat |
 |---|---|---|---|
 | Wave | 0.3 | 0.5 | 0.75 |
 | Oct | 0 | 0 | 0 |
@@ -94,7 +94,7 @@ Los primeros 30 mandos mantienen sus posiciones y los valores originales. Para l
 | Comp | 0 | 0 | 0 |
 | Clip | 0.05 | 0.1 | 0 |
 
-| Mando | Open Hat | Tom | Floor Tom |
+| Control | Open Hat | Tom | Floor Tom |
 |---|---|---|---|
 | Wave | 0.75 | 0.2 | 0.15 |
 | Oct | 0 | 0 | -1 |
@@ -127,7 +127,7 @@ Los primeros 30 mandos mantienen sus posiciones y los valores originales. Para l
 | Comp | 0 | 0 | 0 |
 | Clip | 0 | 0 | 0 |
 
-| Mando | Metallic Perc | Cowbell | Clap |
+| Control | Metallic Perc | Cowbell | Clap |
 |---|---|---|---|
 | Wave | 0.55 | 0.6 | 0 |
 | Oct | 0 | 0 | 0 |
@@ -160,13 +160,13 @@ Los primeros 30 mandos mantienen sus posiciones y los valores originales. Para l
 | Comp | 0 | 0 | 0 |
 | Clip | 0.05 | 0.08 | 0.12 |
 
-## Pruebas
+## Design and verification
 
-Dos compilaciones idénticas para Linux ARM64. En QEMU a 44,1 y 48 kHz se probaron las doce recetas, el disparo en una muestra concreta, la independencia de la altura MIDI y la equivalencia entre un bloque de dos golpes y los mismos eventos repartidos en dos bloques. Las tres rutas dieron salida con signo negativo y positivo y silencio en el centro. La comprobación de fallo de reserva y reintento se hizo con una copia instrumentada.
+Two Linux ARM64 builds were identical. QEMU checks at 44.1 and 48 kHz covered all twelve patches, sample-accurate triggering, MIDI pitch independence and equivalence between two hits in one block and the same events across two blocks. All three routing controls produced sound on either side of zero and silence in the middle. An instrumented copy covered allocation failure and retry.
 
-Salto medio absoluto entre la muestra anterior y la del disparo, con doce redisparos a 48 kHz. La medida incluye el propio ruido del sonido. No mide por sí sola el clic percibido.
+The table shows the mean absolute jump from the previous sample to the trigger sample over twelve retriggers at 48 kHz. This includes the sound’s own noise and cannot measure perceived clicking in isolation.
 
-| Receta | XFade 0 ms | XFade 0,50 ms |
+| Preset | XFade 0 ms | XFade 0.50 ms |
 |---|---|---|
 | Kick | 0.54266 | 0.02663 |
 | Punchy Kick | 0.68859 | 0.05320 |
@@ -181,10 +181,10 @@ Salto medio absoluto entre la muestra anterior y la del disparo, con doce redisp
 | Cowbell | 0.36544 | 0.01212 |
 | Clap | 0.41690 | 0.04180 |
 
-La quinta empieza a atenuarse al alcanzar el 90 % de Nyquist y desaparece al llegar a Nyquist. A 48 kHz, con fundamental de 18 kHz, el componente reflejado a 21 kHz pasó de −22,61 dBFS en la versión anterior a −106,64 dBFS en R1. Con fundamental de 10 kHz y Drive en 0,8, el componente a 18 kHz pasó de −24,43 a −71,53 dBFS al activar OS2x. Con FM a 6 kHz y profundidad 0,5 el componente de 12 kHz pasó de −27,41 a −41,05 dBFS. Son mediciones puntuales y pueden incluir bandas musicales de FM.
+The fifth fades from 90% of Nyquist to silence at Nyquist. At 48 kHz with an 18 kHz fundamental, the 21 kHz alias fell from −22.61 dBFS previously to −106.64 dBFS in R1. At 10 kHz with Drive at 0.8, OS2x reduced the 18 kHz component from −24.43 to −71.53 dBFS. With 6 kHz FM at 0.5 depth, the 12 kHz component fell from −27.41 to −41.05 dBFS. These spot measurements can include musical FM sidebands.
 
-En [el registro de medidas](drumTTing-resultados.txt), KIT sigue el orden de las tablas desde cero. jump y peak comparan ataque duro y fundido. FOLD indica la versión anterior, R1 normal y R1 con OS2x. La referencia ARM64 usada tenía SHA-256 5c232e3381f3487707f0b0c3cd6aea91d5d3ad0f6db8b7cdce662f7de3ea25b3.
+In the [measurement log](drumTTing-resultados.txt), KIT follows table order starting at zero. jump and peak compare hard and crossfaded attacks. FOLD lists the previous version, normal R1 and R1 with OS2x. Reference ARM64 SHA-256 `5c232e3381f3487707f0b0c3cd6aea91d5d3ad0f6db8b7cdce662f7de3ea25b3`.
 
-Falta comprobar el panel, la escucha y el coste de OS2x en la tarjeta física.
+The panel, sound and OS2x processing cost still need checking on the card.
 
-Código base [TTplugs/drumTTing](https://github.com/TTplugs/drumTTing/tree/6edaf3051033efee23e68ac3b2e02498eb9e3a6d).
+Base revision [TTplugs/drumTTing](https://github.com/TTplugs/drumTTing/tree/6edaf3051033efee23e68ac3b2e02498eb9e3a6d).
