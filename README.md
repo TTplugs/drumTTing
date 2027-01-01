@@ -6,6 +6,14 @@ Percussion synth with oscillator, click and noise sources. XFade smooths retrigg
 
 > Some Rimshot and Clap settings reached the output limit. Turn the level down before trying them.
 
+## S2400 CPU1
+
+**[Download drumTTing for ARM64](https://github.com/TTplugs/drumTTing/releases/download/s2400-cpu1/drumTTing-S2400-CPU1-ARM64.zip)**
+
+The engine stops recalculating settled control values until a control changes.
+
+The ARM64 builds matched the previous release bit for bit in the audio tests at 44.1 and 48 kHz under QEMU. Actual CPU savings depend on the project and have not been measured on the S2400 DSP card.
+
 ## Build and install
 
 On ARM64 Linux, install GNU Make, GCC, G++, pkg-config and the LV2 development headers. Run the following command from a clean checkout.

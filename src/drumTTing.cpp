@@ -511,13 +511,25 @@ static void run(LV2_Handle instance, uint32_t n) {
     const auto& d=kParamDefs[j];
     targets[j]=quantize_2(clamp(p->controls[j]?finite_or(*p->controls[j],d.def):d.def,d.min,d.max));
   }
-  for (uint32_t i = 0; i < n; ++i) {
-    for (uint32_t pidx = 0; pidx < kParamCount; ++pidx) {
+  // LV2 controls are scalar per block. Keep smoothing sample-accurate until
+  // the original recurrence reaches a fixed point. No epsilon or snapping.
+  unsigned moving[kParamCount], active=0;
+  auto advance_control = [&](unsigned pidx) {
       const ParamDef* def = &kParamDefs[pidx];
       const float target=targets[pidx];
       p->smooth[pidx]+=(target-p->smooth[pidx])*smooth_coeff;
       if (fabsf(target-p->smooth[pidx])<.00001f) p->smooth[pidx]=target;
       p->smooth[pidx]=zap(clamp(p->smooth[pidx],def->min,def->max));
+  };
+  for (uint32_t i = 0; i < n; ++i) {
+    if (!i) {
+      for (unsigned j=0; j<kParamCount; ++j) {
+        const float before=p->smooth[j];
+        advance_control(j);
+        if (p->smooth[j]!=before) moving[active++]=j;
+      }
+    } else {
+      for (unsigned j=0; j<active; ++j) advance_control(moving[j]);
     }
     while(bytes>=sizeof(LV2_Atom_Event)) {
       const auto* ev=reinterpret_cast<const LV2_Atom_Event*>(next);
